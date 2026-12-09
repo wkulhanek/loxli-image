@@ -10,7 +10,9 @@ After=network-online.target
 
 [Container]
 ContainerName=loxli-backup
-Image=localhost/loxli-backup:latest
+# Multi-arch image (amd64 + arm64) from ghcr.io, built by the GitHub Action on each tag.
+# If the package is private, log in once on the host: sudo podman login ghcr.io
+Image=ghcr.io/wkulhanek/loxli-backup:latest
 # Default command from the image: loxli config pull --quiet
 
 # `config pull` needs the Miniserver credentials, so the config volume is mounted here too.
