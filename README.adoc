@@ -1,0 +1,297 @@
+= loxli-image
+:toc: left
+:toclevels: 3
+:source-highlighter: rouge
+:icons: font
+
+Minimal, non-root container images for https://github.com/discostu105/loxli[LoxLI], the Loxone Miniserver CLI, built on https://hummingbird-project.io[Red Hat Hummingbird] base images and run with Podman.
+
+[cols="2,3"]
+|===
+|Image |Purpose
+
+|`ghcr.io/wkulhanek/loxli`
+|Default image. Runs `loxli web serve` (web UI). Also runs any other `loxli` command, such as `ls`, `status` or `tui`.
+
+|`ghcr.io/wkulhanek/loxli-backup`
+|Same `loxli` binary plus `git`. Runs `loxli config pull` to back up the Miniserver configuration into a git repository.
+|===
+
+Both images are multi-arch manifests (`linux/amd64` and `linux/arm64`), so the same tag works on Apple silicon Macs and on x86 Linux hosts.
+
+== Design
+
+=== Why two images from one Containerfile
+
+`loxli config pull` shells out to the `git` binary, but the web UI and the other commands do not need it. Keeping `git` out of the image that runs permanently reduces its attack surface, so the `Containerfile` has two targets:
+
+[cols="1,2,3"]
+|===
+|Target |Base image |Contents
+
+|`web`
+|`quay.io/hummingbird/static`
+|The `loxli` binary, CA certificates, time zone data and a non-root user. No shell, no C library, no package manager.
+
+|`backup`
+|`quay.io/hummingbird/git`
+|The `loxli` binary and `git`.
+|===
+
+The `loxli` release binaries for Linux are statically linked (musl), which is why the `static` base image is enough for the web image.
+
+=== Security properties
+
+* The container process runs as UID/GID `65532`, the non-root user of the Hummingbird images.
+* The quadlets and the wrapper start containers with a read-only root file system, a `tmpfs` on `/tmp`, all capabilities dropped and `no-new-privileges`.
+* The release binary is downloaded during the build and verified against the `.sha256` file published with the release. A mismatch fails the build.
+* The web image has no shell.
+* The web UI is published on `127.0.0.1` only. Put a reverse proxy in front of it if you need access from other devices.
+* The web service sees only the config volume. The backup repository is mounted only into the backup job.
+
+=== Volumes
+
+loxli reads `$HOME/.lox`. The images set `HOME=/home/loxli`, so the config volume is mounted at `/home/loxli/.lox`.
+
+[cols="2,2,3"]
+|===
+|Container path |Host path (Linux) |Content
+
+|`/home/loxli/.lox`
+|`/var/containers/loxli/config`
+|`config.yaml`, `token.json`, `tui-state.yaml`, `cache/`, `web/`. Read-write, because loxli refreshes the token and cache and stores web UI drafts.
+
+|`/backup`
+|`/var/containers/loxli/backup`
+|Git repository that receives the config backups. Backup image only.
+|===
+
+On macOS the wrapper uses `~/.lox` for the config volume and `~/.lox-backup` for the backup repository.
+
+NOTE: `loxli config pull` needs the Miniserver credentials from `config.yaml`, so the backup job must mount the config volume as well. The web service never mounts the backup repository.
+
+== Repository layout
+
+[source]
+----
+Containerfile                      Two build targets: web (default) and backup
+bin/loxli                          Wrapper script for ~/bin
+quadlet/loxli.container            System service: web UI
+quadlet/loxli-backup.container     One-shot backup job
+quadlet/loxli-backup.timer         Daily timer for the backup job
+.github/workflows/build.yml        Builds and publishes the images when a tag is pushed
+----
+
+== Quick start on Linux (system quadlets)
+
+The service runs under root's Podman as a system quadlet. The process inside the container is still the non-root UID 65532.
+
+. Prepare the data directories and move your existing loxli config into `config/`:
++
+[source,bash]
+----
+sudo mkdir -p /var/containers/loxli/{config,backup}
+# put config.yaml, token.json, tui-state.yaml, cache/ and web/ into config/
+sudo chown -R 65532:65532 /var/containers/loxli/config /var/containers/loxli/backup
+----
+
+. Create the web UI password as a Podman secret. loxli requires a password when the web UI listens on a non-loopback address, which is the case inside the container:
++
+[source,bash]
+----
+printf '%s' 'choose-a-password' | sudo podman secret create loxli-web-password -
+----
+
+. If the packages on ghcr.io are private, log in once:
++
+[source,bash]
+----
+sudo podman login ghcr.io
+----
+
+. Install the quadlets and the timer, then start them:
++
+[source,bash]
+----
+sudo cp quadlet/loxli.container quadlet/loxli-backup.container /etc/containers/systemd/
+sudo cp quadlet/loxli-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start loxli.service
+sudo systemctl enable --now loxli-backup.timer
+----
++
+Quadlet generates `loxli.service` and `loxli-backup.service` from the `.container` files. The `[Install]` section of `loxli.container` starts the web UI at boot.
+
+. Open http://127.0.0.1:8480 on the host and log in with the password from step 2.
+
+=== Backups
+
+Initialise the backup repository once. This runs `loxli config init /backup` in the backup image and records the repository path in `config.yaml`:
+
+[source,bash]
+----
+loxli config init /backup
+----
+
+After that, `loxli-backup.timer` runs `loxli config pull --quiet` every day at 03:15 (with up to 10 minutes of random delay). Each run downloads the newest Miniserver backup over FTP, converts it, and commits it with a message that lists the logic changes.
+
+[source,bash]
+----
+sudo systemctl start loxli-backup.service     # run a backup now
+systemctl list-timers loxli-backup.timer      # next scheduled run
+journalctl -u loxli-backup.service            # output of past runs
+loxli config log                              # backup history
+----
+
+If you prefer cron over a systemd timer, run the backup image directly:
+
+[source,cron]
+----
+15 3 * * * podman run --rm --user 65532:65532 --read-only --tmpfs /tmp --cap-drop=ALL -v /var/containers/loxli/config:/home/loxli/.lox:Z -v /var/containers/loxli/backup:/backup:Z ghcr.io/wkulhanek/loxli-backup:latest
+----
+
+== The `loxli` wrapper script
+
+`bin/loxli` runs loxli in a container and passes all arguments through, so `loxli ls`, `loxli on "Licht Wohnzimmer"` or `loxli tui` work as if loxli were installed.
+
+[source,bash]
+----
+install -m 0755 bin/loxli ~/bin/loxli
+loxli --version
+----
+
+* Commands starting with `config` use the backup image and mount the backup repository. Everything else uses the web image.
+* A terminal is attached only when stdin or stdout is a terminal, so `loxli tui` works and `loxli ls -o json | jq` also works.
+* `LOX_PASS`, `LOX_CONFIG` and `TERM` are passed into the container by name from your environment, so values never appear on the command line.
+* Without arguments it prints the loxli help instead of starting the web server.
+
+[cols="1,3,3"]
+|===
+| |Linux |macOS
+
+|Config volume
+|`/var/containers/loxli/config`
+|`~/.lox`
+
+|Backup volume
+|`/var/containers/loxli/backup`
+|`~/.lox-backup`
+
+|Podman
+|`sudo podman` (rootful, to match the system quadlets and the UID 65532 file ownership)
+|`podman` (rootless, with `--userns=keep-id:uid=65532,gid=65532` so your own files are readable by the container user)
+|===
+
+On macOS the wrapper needs a running Podman machine (`podman machine start`).
+
+=== Environment variables
+
+[cols="2,4"]
+|===
+|Variable |Effect
+
+|`LOXLI_CONFIG_DIR`
+|Host path of the config volume.
+
+|`LOXLI_BACKUP_DIR`
+|Host path of the backup repository.
+
+|`LOXLI_PODMAN`
+|Command used instead of the default, for example `podman`.
+
+|`LOXLI_IMAGE_PREFIX`
+|Image registry and namespace. Default `ghcr.io/wkulhanek`. Use `localhost` for locally built images.
+
+|`LOXLI_TAG`
+|Image tag. Default `latest`.
+|===
+
+The wrapper pulls an image only if it is missing. To update, run `podman pull ghcr.io/wkulhanek/loxli:latest` and the same for `loxli-backup` (with `sudo` on Linux).
+
+== Building locally
+
+Single architecture, for the machine you are on:
+
+[source,bash]
+----
+podman build --target web    -t localhost/loxli:latest .
+podman build --target backup -t localhost/loxli-backup:latest .
+----
+
+Multi-arch manifest:
+
+[source,bash]
+----
+podman build --platform linux/amd64,linux/arm64 --target web --manifest localhost/loxli:latest .
+----
+
+No emulation is needed for the other architecture. The download stage always runs on the build host, and the final stages only copy the binary onto an architecture-specific base image.
+
+To build another loxli release, set `LOXLI_VERSION`:
+
+[source,bash]
+----
+podman build --target web --build-arg LOXLI_VERSION=v0.97.0 -t localhost/loxli:latest .
+----
+
+Run a locally built image on macOS:
+
+[source,bash]
+----
+LOXLI_IMAGE_PREFIX=localhost loxli status
+----
+
+== Running without quadlets
+
+[source,bash]
+----
+podman run -d --name loxli \
+  --user 65532:65532 --read-only --tmpfs /tmp --cap-drop=ALL --security-opt no-new-privileges \
+  -e LOX_WEB_PASSWORD='choose-a-password' \
+  -p 127.0.0.1:8480:8480 \
+  -v /var/containers/loxli/config:/home/loxli/.lox:Z \
+  ghcr.io/wkulhanek/loxli:latest
+----
+
+On a rootless Podman setup where the files belong to your own user, add `--userns=keep-id:uid=65532,gid=65532`.
+
+== Releases and CI
+
+The GitHub Action in `.github/workflows/build.yml` runs when a tag matching `v<major>.<minor>.<patch>*` is pushed.
+
+[source,bash]
+----
+git tag v0.97.0
+git push origin v0.97.0
+----
+
+* The tag names the loxli release that is downloaded. `v0.97.0` builds loxli `v0.97.0`.
+* A suffix marks a rebuild of the same loxli release: `v0.97.0-1` also builds loxli `v0.97.0`.
+* Both images are built for `linux/amd64` and `linux/arm64`, then pushed to `ghcr.io/wkulhanek/loxli` and `ghcr.io/wkulhanek/loxli-backup`, each tagged with the git tag and `latest`.
+* The workflow authenticates to ghcr.io with the built-in `GITHUB_TOKEN`. No secrets need to be configured.
+* The images carry OCI labels for the source repository, the tag and the commit.
+
+Packages published to ghcr.io start as private. Change the visibility in the package settings if the images should be pulled without logging in.
+
+== Troubleshooting
+
+`loxli web serve` exits immediately::
+The web UI requires `LOX_WEB_PASSWORD` (or `--password`) when it listens on anything other than the local computer. Check that the `loxli-web-password` secret exists: `sudo podman secret ls`.
+
+Permission denied on `config.yaml` or `token.json`::
+The files are `0600` and must be readable by the container user. On Linux with system quadlets, run `sudo chown -R 65532:65532 /var/containers/loxli/config`. With rootless Podman, add `--userns=keep-id:uid=65532,gid=65532`.
+
+`loxli config pull` fails because there is no backup repository::
+Run `loxli config init /backup` once. The repository path is stored in `config.yaml`.
+
+`unauthorized` when pulling an image::
+The package is private. Run `podman login ghcr.io` (with `sudo` for the system quadlets) or make the package public.
+
+Cached structure is stale after a Miniserver change::
+Run `loxli cache refresh`.
+
+== Status
+
+Verified: both images build for the native architecture and as a `linux/amd64` + `linux/arm64` manifest. The web UI answers on a published port, and `loxli status`, `loxli ls`, `config init` and `config pull` work against a real Miniserver from the containers on macOS with a rootless Podman machine. The GitHub Action builds and pushes both images.
+
+Not yet verified: running the quadlets and the timer under systemd on Linux, and the `Secret=` environment variable in the web quadlet.
