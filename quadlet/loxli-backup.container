@@ -1,0 +1,30 @@
+# System quadlet: /etc/containers/systemd/loxli-backup.container
+# One-shot job that runs `loxli config pull`; scheduled by loxli-backup.timer.
+# Host prerequisites (once):
+#   chown -R 65532:65532 /var/containers/loxli/config /var/containers/loxli/backup
+#   loxli config init /backup        # wrapper script; records config_repo in config.yaml
+[Unit]
+Description=LoxLI Miniserver config backup (loxli config pull)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=loxli-backup
+Image=localhost/loxli-backup:latest
+# Default command from the image: loxli config pull --quiet
+
+# `config pull` needs the Miniserver credentials, so the config volume is mounted here too.
+Volume=/var/containers/loxli/config:/home/loxli/.lox:Z
+# The git repo that receives the backups. Only this container sees it; the web service does not.
+Volume=/var/containers/loxli/backup:/backup:Z
+
+# No published ports, no network listener.
+User=65532:65532
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=ALL
+NoNewPrivileges=true
+
+[Service]
+Type=oneshot
+# No [Install]: started by loxli-backup.timer, or manually with `systemctl start loxli-backup`.

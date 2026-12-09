@@ -1,0 +1,58 @@
+name: Build and publish images
+
+# Push a tag named after a loxli release to publish it, e.g. `git tag v0.97.0 && git push origin v0.97.0`.
+# A suffix marks a rebuild of the same loxli release: v0.97.0-1 builds loxli v0.97.0.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  OWNER: wkulhanek
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out versions
+        id: v
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          # loxli release to download: the tag without a "-N" rebuild suffix
+          echo "loxli=${tag%%-*}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to ghcr.io
+        run: podman login "$REGISTRY" -u "${{ github.actor }}" --password-stdin <<<"${{ secrets.GITHUB_TOKEN }}"
+
+      # The final stages only COPY a prepared binary, and the download stage always runs on the
+      # build host, so building arm64 needs no QEMU emulation.
+      - name: Build images (linux/amd64 + linux/arm64)
+        run: |
+          for target in web backup; do
+            name=loxli; [ "$target" = backup ] && name=loxli-backup
+            podman build \
+              --platform linux/amd64,linux/arm64 \
+              --target "$target" \
+              --build-arg "LOXLI_VERSION=${{ steps.v.outputs.loxli }}" \
+              --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+              --label "org.opencontainers.image.version=${{ steps.v.outputs.tag }}" \
+              --label "org.opencontainers.image.revision=${{ github.sha }}" \
+              --label "org.opencontainers.image.licenses=Apache-2.0" \
+              --manifest "localhost/${name}:build" .
+          done
+
+      - name: Push to ghcr.io
+        run: |
+          for name in loxli loxli-backup; do
+            dest="${REGISTRY}/${OWNER}/${name}"
+            for t in "${{ steps.v.outputs.tag }}" latest; do
+              podman manifest push --all "localhost/${name}:build" "docker://${dest}:${t}"
+            done
+          done

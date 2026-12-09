@@ -1,0 +1,38 @@
+# System quadlet: /etc/containers/systemd/loxli.container
+# Rootful podman runs the unit; the process inside the container is the non-root UID 65532.
+# Host prerequisites (once):
+#   chown -R 65532:65532 /var/containers/loxli/config
+#   printf '%s' 'choose-a-password' | podman secret create loxli-web-password -
+[Unit]
+Description=LoxLI web interface
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=loxli
+Image=localhost/loxli:latest
+# Default command from the image: loxli web serve --listen 0.0.0.0:8480
+
+# Host side is bound to localhost only; put a reverse proxy in front for LAN/phone access.
+PublishPort=127.0.0.1:8480:8480
+
+# Config volume -> $HOME/.lox. Read-write: loxli refreshes token.json, cache/ and web/ drafts.
+# :Z relabels for SELinux with a private label.
+Volume=/var/containers/loxli/config:/home/loxli/.lox:Z
+
+# loxli requires a web password when it listens on a non-loopback address.
+Secret=loxli-web-password,type=env,target=LOX_WEB_PASSWORD
+
+# Hardening
+User=65532:65532
+ReadOnly=true
+Tmpfs=/tmp
+DropCapability=ALL
+NoNewPrivileges=true
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

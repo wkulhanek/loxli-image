@@ -1,0 +1,12 @@
+# /etc/systemd/system/loxli-backup.timer  (then: systemctl enable --now loxli-backup.timer)
+# Triggers loxli-backup.service, which quadlet generates from loxli-backup.container.
+[Unit]
+Description=Daily LoxLI Miniserver config backup
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

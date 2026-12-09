@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Run loxli in a container. Install as ~/bin/loxli; all arguments are passed through.
+#
+#   loxli ls                      -> localhost/loxli (static, no git)
+#   loxli config pull|init|...    -> localhost/loxli-backup (has git) + backup volume
+#
+# Linux : config in /var/containers/loxli/config, backups in /var/containers/loxli/backup, owned by
+#         UID 65532 and shared with the rootful system quadlets, so podman runs via sudo.
+# macOS : config in ~/.lox, backups in ~/.lox-backup, rootless podman machine. keep-id maps your
+#         user to the container's UID 65532, so your 0600 files stay readable.
+# Overrides: LOXLI_CONFIG_DIR, LOXLI_BACKUP_DIR, LOXLI_PODMAN.
+set -euo pipefail
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  config_dir="${LOXLI_CONFIG_DIR:-${HOME}/.lox}"
+  backup_dir="${LOXLI_BACKUP_DIR:-${HOME}/.lox-backup}"
+  podman_cmd=(podman)
+  userns=(--userns=keep-id:uid=65532,gid=65532)
+else
+  config_dir="${LOXLI_CONFIG_DIR:-/var/containers/loxli/config}"
+  backup_dir="${LOXLI_BACKUP_DIR:-/var/containers/loxli/backup}"
+  userns=()
+  if [[ ${EUID} -eq 0 ]]; then
+    podman_cmd=(podman)
+  else
+    podman_cmd=(sudo --preserve-env=LOX_PASS,LOX_CONFIG,TERM podman)
+  fi
+fi
+if [[ -n "${LOXLI_PODMAN:-}" ]]; then
+  read -r -a podman_cmd <<<"${LOXLI_PODMAN}"
+fi
+
+args=(run --rm --pull=never "${userns[@]}" --user 65532:65532 --read-only --tmpfs /tmp
+      --cap-drop=ALL --security-opt no-new-privileges
+      --volume "${config_dir}:/home/loxli/.lox:Z")
+
+image="localhost/loxli:latest"
+if [[ "${1:-}" == "config" ]]; then
+  image="localhost/loxli-backup:latest"
+  mkdir -p "${backup_dir}"
+  args+=(--volume "${backup_dir}:/backup:Z")
+fi
+
+# Interactive TTY only when there is one, so `loxli tui` works and pipes (-o json | jq) still do.
+[[ -t 0 ]] && args+=(--interactive)
+[[ -t 1 ]] && args+=(--tty)
+
+# Pass selected environment through by name, so values never appear on the command line.
+for v in LOX_PASS LOX_CONFIG TERM; do
+  [[ -n "${!v:-}" ]] && args+=(--env "${v}")
+done
+
+# The image's default command is the web server; a CLI wrapper with no arguments shows help instead.
+[[ $# -eq 0 ]] && set -- --help
+
+exec "${podman_cmd[@]}" "${args[@]}" "${image}" "$@"
