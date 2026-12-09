@@ -164,6 +164,13 @@ loxli --version
 * A terminal is attached only when stdin or stdout is a terminal, so `loxli tui` works and `loxli ls -o json | jq` also works.
 * `LOX_PASS`, `LOX_CONFIG` and `TERM` are passed into the container by name from your environment, so values never appear on the command line.
 * Without arguments it prints the loxli help instead of starting the web server.
+* `loxli web serve` needs extra setup inside a container, which the wrapper does for you: it adds `--listen 0.0.0.0:8480` (loxli's default of `127.0.0.1` is unreachable from outside the container) and publishes the port on the host's `127.0.0.1` only. loxli requires a password for a non-loopback listener, so set `LOX_WEB_PASSWORD` first; the wrapper stops with a message if it is missing.
++
+[source,bash]
+----
+export LOX_WEB_PASSWORD='choose-a-password'
+loxli web serve          # then open http://127.0.0.1:8480
+----
 
 [cols="1,3,3"]
 |===
@@ -204,6 +211,9 @@ On macOS the wrapper needs a running Podman machine (`podman machine start`).
 
 |`LOXLI_TAG`
 |Image tag. Default `latest`.
+
+|`LOXLI_WEB_PORT`
+|Host port for `loxli web serve`. Default 8480.
 |===
 
 The wrapper pulls an image only if it is missing. To update, run `podman pull ghcr.io/wkulhanek/loxli:latest` and the same for `loxli-backup` (with `sudo` on Linux).

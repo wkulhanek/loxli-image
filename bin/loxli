@@ -8,7 +8,10 @@
 #         UID 65532 and shared with the rootful system quadlets, so podman runs via sudo.
 # macOS : config in ~/.lox, backups in ~/.lox-backup, rootless podman machine. keep-id maps your
 #         user to the container's UID 65532, so your 0600 files stay readable.
-# Overrides: LOXLI_CONFIG_DIR, LOXLI_BACKUP_DIR, LOXLI_PODMAN, LOXLI_IMAGE_PREFIX (e.g. localhost), LOXLI_TAG.
+#   LOX_WEB_PASSWORD=... loxli web serve   -> http://127.0.0.1:8480 (listens on 0.0.0.0 in the container,
+#                                              port published on the host loopback only)
+# Overrides: LOXLI_CONFIG_DIR, LOXLI_BACKUP_DIR, LOXLI_PODMAN, LOXLI_IMAGE_PREFIX (e.g. localhost), LOXLI_TAG,
+#            LOXLI_WEB_PORT (host port for `web serve`).
 # Pull: `loxli` pulls missing images only; refresh with `podman pull ghcr.io/wkulhanek/loxli:latest` (and -backup).
 set -euo pipefail
 
@@ -24,7 +27,7 @@ else
   if [[ ${EUID} -eq 0 ]]; then
     podman_cmd=(podman)
   else
-    podman_cmd=(sudo --preserve-env=LOX_PASS,LOX_CONFIG,TERM podman)
+    podman_cmd=(sudo --preserve-env=LOX_PASS,LOX_CONFIG,LOX_WEB_PASSWORD,TERM podman)
   fi
 fi
 if [[ -n "${LOXLI_PODMAN:-}" ]]; then
@@ -46,8 +49,30 @@ fi
 [[ -t 0 ]] && args+=(--interactive)
 [[ -t 1 ]] && args+=(--tty)
 
+# `loxli web serve` inside a container needs two things the plain CLI does not:
+#  - it must listen on 0.0.0.0 (127.0.0.1 inside the container is unreachable from the host), and
+#    loxli then insists on a password (LOX_WEB_PASSWORD or --password);
+#  - the port must be published, on the host's loopback only (LOXLI_WEB_PORT changes the host port).
+if [[ "${1:-}" == "web" && "${2:-}" == "serve" ]]; then
+  listen=""; prev=""
+  for a in "${@:3}"; do
+    [[ "${prev}" == "--listen" ]] && listen="${a}"
+    [[ "${a}" == --listen=* ]] && listen="${a#--listen=}"
+    prev="${a}"
+  done
+  if [[ -z "${listen}" ]]; then
+    set -- web serve --listen 0.0.0.0:8480 "${@:3}"
+    listen="0.0.0.0:8480"
+  fi
+  if [[ -z "${LOX_WEB_PASSWORD:-}" && "${*}" != *--password* ]]; then
+    echo "loxli: the web UI in a container needs a password: export LOX_WEB_PASSWORD=... first" >&2
+    exit 1
+  fi
+  args+=(--publish "127.0.0.1:${LOXLI_WEB_PORT:-${listen##*:}}:${listen##*:}")
+fi
+
 # Pass selected environment through by name, so values never appear on the command line.
-for v in LOX_PASS LOX_CONFIG TERM; do
+for v in LOX_PASS LOX_CONFIG LOX_WEB_PASSWORD TERM; do
   [[ -n "${!v:-}" ]] && args+=(--env "${v}")
 done
 
