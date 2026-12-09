@@ -30,8 +30,12 @@ RUN set -eu; \
     curl -fsSL --retry 3 -o "${asset}"        "${base}/${asset}"; \
     curl -fsSL --retry 3 -o "${asset}.sha256" "${base}/${asset}.sha256"; \
     sha256sum -c "${asset}.sha256"; \
-    mkdir -p /rootfs/usr/local/bin /rootfs/home/loxli/.lox /rootfs/backup; \
+    mkdir -p /rootfs/usr/local/bin /rootfs/home/loxli/.lox /rootfs/backup /rootfs/usr/share/licenses/loxli; \
     install -m 0755 "${asset}" /rootfs/usr/local/bin/loxli; \
+    # Apache-2.0 section 4(a): ship the license of the redistributed loxli binary with it.
+    curl -fsSL --retry 3 -o /rootfs/usr/share/licenses/loxli/LICENSE \
+      "https://raw.githubusercontent.com/discostu105/loxli/${LOXLI_VERSION}/LICENSE"; \
+    chmod 0644 /rootfs/usr/share/licenses/loxli/LICENSE; \
     chown -R 65532:65532 /rootfs/home/loxli /rootfs/backup
 
 # ---- web (default target) -------------------------------------------------------------------------

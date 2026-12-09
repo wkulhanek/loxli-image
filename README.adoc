@@ -300,6 +300,12 @@ The package is private. Run `podman login ghcr.io` (with `sudo` for the system q
 Cached structure is stale after a Miniserver change::
 Run `loxli cache refresh`.
 
+== License
+
+This repository (Containerfile, quadlets, wrapper script, workflow and documentation) is licensed under the Apache License 2.0, see `LICENSE`.
+
+The images redistribute the unmodified `loxli` binary from https://github.com/discostu105/loxli[discostu105/loxli], which is also Apache-2.0. Its license text is included in the images at `/usr/share/licenses/loxli/LICENSE`. The Hummingbird base images carry their own licenses.
+
 == Status
 
 Verified: both images build for the native architecture and as a `linux/amd64` + `linux/arm64` manifest. The web UI answers on a published port, and `loxli status`, `loxli ls`, `config init` and `config pull` work against a real Miniserver from the containers on macOS with a rootless Podman machine. The GitHub Action builds and pushes both images.
