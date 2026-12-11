@@ -1,18 +1,37 @@
 name: Build and publish images
 
-# Push a tag named after a loxli release to publish it, e.g. `git tag v0.97.0 && git push origin v0.97.0`.
-# A suffix marks a rebuild of the same loxli release: v0.97.0-1 builds loxli v0.97.0.
+# Three ways to publish:
+#   1. Push a tag named after a loxli release: `git tag v0.98.2 && git push origin v0.98.2`.
+#      A suffix marks a rebuild of the same release: v0.98.2-1 builds loxli v0.98.2.
+#   2. Automatically: every 6 hours this checks the latest release of discostu105/loxli. When it is newer
+#      than anything published here (no git tag v<release> yet), it builds the images and then creates
+#      that tag. The tag is created with the built-in token, which does not start a second run.
+#   3. Manually: Actions > Build and publish images > Run workflow (leave the version empty for the
+#      latest loxli release, or give one such as v0.98.2).
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "loxli release to build, e.g. v0.98.2 (empty: latest release)"
+        required: false
+        default: ""
 
 permissions:
-  contents: read
+  contents: write   # create the version tag after an automatic build
   packages: write
+
+concurrency:
+  group: build-images
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
   OWNER: wkulhanek
+  UPSTREAM: discostu105/loxli
 
 jobs:
   build:
@@ -22,18 +41,56 @@ jobs:
 
       - name: Work out versions
         id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          tag="${GITHUB_REF_NAME}"
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          build=true
+          case "$EVENT" in
+            push)
+              tag="${GITHUB_REF_NAME}"
+              ;;
+            *)
+              tag="${INPUT_VERSION:-$(gh api "repos/${UPSTREAM}/releases/latest" --jq .tag_name)}"
+              ;;
+          esac
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::unexpected version '$tag'"; exit 1
+          fi
           # loxli release to download: the tag without a "-N" rebuild suffix
-          echo "loxli=${tag%%-*}" >> "$GITHUB_OUTPUT"
+          loxli="${tag%%-*}"
+
+          if [ "$EVENT" = schedule ]; then
+            # Nothing to do when this release was already built (its git tag exists here).
+            if git ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1; then
+              echo "loxli ${tag} is already built"; build=false
+            fi
+          fi
+          if [ "$build" = true ]; then
+            # The release must carry both Linux binaries before it can be built.
+            assets="$(gh api "repos/${UPSTREAM}/releases/tags/${loxli}" --jq '.assets[].name')"
+            for a in loxli-linux-x86_64 loxli-linux-aarch64; do
+              if ! grep -qx "$a" <<<"$assets"; then
+                echo "release ${loxli} has no ${a} yet; will retry on the next run"; build=false
+              fi
+            done
+          fi
+          {
+            echo "tag=${tag}"
+            echo "loxli=${loxli}"
+            echo "build=${build}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Log in to ghcr.io
+        if: steps.v.outputs.build == 'true'
         run: podman login "$REGISTRY" -u "${{ github.actor }}" --password-stdin <<<"${{ secrets.GITHUB_TOKEN }}"
 
       # The final stages only COPY a prepared binary, and the download stage always runs on the
       # build host, so building arm64 needs no QEMU emulation.
       - name: Build images (linux/amd64 + linux/arm64)
+        if: steps.v.outputs.build == 'true'
         run: |
           for target in web backup; do
             name=loxli; [ "$target" = backup ] && name=loxli-backup
@@ -49,6 +106,7 @@ jobs:
           done
 
       - name: Push to ghcr.io
+        if: steps.v.outputs.build == 'true'
         run: |
           for name in loxli loxli-backup; do
             dest="${REGISTRY}/${OWNER}/${name}"
@@ -56,3 +114,17 @@ jobs:
               podman manifest push --all "localhost/${name}:build" "docker://${dest}:${t}"
             done
           done
+
+      # Record the release in git so the next scheduled check sees it. A tag created through the API with
+      # the built-in token does not trigger this workflow again.
+      - name: Tag the repository
+        if: steps.v.outputs.build == 'true' && github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/${{ steps.v.outputs.tag }}" >/dev/null 2>&1; then
+            echo "tag ${{ steps.v.outputs.tag }} already exists"
+          else
+            gh api "repos/${{ github.repository }}/git/refs" \
+              -f "ref=refs/tags/${{ steps.v.outputs.tag }}" -f "sha=${{ github.sha }}"
+          fi

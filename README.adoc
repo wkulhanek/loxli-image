@@ -267,7 +267,15 @@ On a rootless Podman setup where the files belong to your own user, add `--usern
 
 == Releases and CI
 
-The GitHub Action in `.github/workflows/build.yml` runs when a tag matching `v<major>.<minor>.<patch>*` is pushed.
+The GitHub Action in `.github/workflows/build.yml` publishes the images in three ways:
+
+* *Automatically.* Every 6 hours it checks the latest release of https://github.com/discostu105/loxli/releases[discostu105/loxli]. If this repository has no git tag for that release yet, and the release already carries both Linux binaries, it builds and publishes the images and then creates the tag. Otherwise it does nothing, and a missing binary is retried on the next run.
+* *By hand, from the Actions tab* (`Run workflow`). Leave the version empty for the latest loxli release, or enter one such as `v0.98.2`. This builds even if the tag already exists.
+* *By pushing a tag*, described below.
+
+NOTE: GitHub disables scheduled workflows in a repository with no activity for 60 days. New loxli releases create a tag here, which counts as activity, but after a long quiet period re-enable the workflow in the Actions tab.
+
+A pushed tag matching `v<major>.<minor>.<patch>*` also starts the build.
 
 [source,bash]
 ----
