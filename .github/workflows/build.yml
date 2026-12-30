@@ -8,6 +8,7 @@ name: Build and publish images
 #      that tag. The tag is created with the built-in token, which does not start a second run.
 #   3. Manually: Actions > Build and publish images > Run workflow (leave the version empty for the
 #      latest loxli release, or give one such as v0.98.2).
+# Every build also creates a GitHub Release for its tag (skipped when one exists).
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
@@ -127,4 +128,20 @@ jobs:
           else
             gh api "repos/${{ github.repository }}/git/refs" \
               -f "ref=refs/tags/${{ steps.v.outputs.tag }}" -f "sha=${{ github.sha }}"
+          fi
+
+      # The Releases page of the repository. Created after the tag exists; an existing release is left alone.
+      - name: Create the GitHub release
+        if: steps.v.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.v.outputs.tag }}
+          LOXLI: ${{ steps.v.outputs.loxli }}
+        run: |
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "release $TAG already exists"
+          else
+            gh release create "$TAG" --repo "$REPO" --verify-tag --latest --title "$TAG" \
+              --notes "Images built from loxli ${LOXLI}: ghcr.io/${OWNER}/loxli:${TAG} and ghcr.io/${OWNER}/loxli-backup:${TAG} (linux/amd64, linux/arm64)."
           fi
